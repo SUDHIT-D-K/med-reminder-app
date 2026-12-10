@@ -1,8 +1,29 @@
 import { REMINDER_CHECK_INTERVAL_MS } from "../config/settings";
 import { formatTime, getLocalDateKey } from "./doseService";
 
-// Reminders work while this browser tab is open. A closed/suspended browser
-// cannot guarantee alarms without a separately deployed push service.
+let sharedAudioCtx = null;
+
+// Unlock audio on the user's first click anywhere on the page
+function unlockAudio() {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioContextClass();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      sharedAudioCtx.resume();
+    }
+  } catch {
+    // Ignore if blocked before interaction
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", unlockAudio, { passive: true });
+  window.addEventListener("keydown", unlockAudio, { passive: true });
+}
+
 export function startReminderService({ getDoses, getMedication, onFallback }) {
   const alreadyNotified = new Set();
 
@@ -20,18 +41,21 @@ export function startReminderService({ getDoses, getMedication, onFallback }) {
         const medicine = getMedication(dose.medicationId);
         if (!medicine) return;
 
-        const title = "MediMate reminder";
+        const title = "MediMate Reminder";
         const body = `Time for ${medicine.name} · ${medicine.dosage}`;
 
+        // Always show the on-screen Toast banner so the user sees it immediately
+        onFallback(`${body} (${formatTime(dose.time)})`);
+
+        // Also send a browser desktop notification if permitted
         if ("Notification" in window && Notification.permission === "granted") {
           try {
             new Notification(title, { body, tag: dose.id });
           } catch {
-            onFallback(`${body} (${formatTime(dose.time)})`);
+            // Desktop notification failed; Toast banner is already shown
           }
-        } else {
-          onFallback(`${body} (${formatTime(dose.time)})`);
         }
+
         playReminderTone();
       });
   };
@@ -42,26 +66,35 @@ export function startReminderService({ getDoses, getMedication, onFallback }) {
 }
 
 export async function requestNotificationPermission() {
+  unlockAudio();
   if (!("Notification" in window)) return "unsupported";
   return Notification.requestPermission();
 }
 
-function playReminderTone() {
+export function playReminderTone() {
   try {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return;
-    const context = new AudioContextClass();
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    oscillator.type = "sine";
-    oscillator.frequency.value = 660;
-    gain.gain.value = 0.045;
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start();
-    oscillator.stop(context.currentTime + 0.22);
-    oscillator.onended = () => context.close();
-  } catch {
-    // Audio may be blocked until the user interacts with the page.
+    unlockAudio();
+    if (!sharedAudioCtx) return;
+
+    // Play a clear 3-beep medical chime at audible volume
+    const beeps = [0, 0.35, 0.7];
+    beeps.forEach((delay) => {
+      const oscillator = sharedAudioCtx.createOscillator();
+      const gain = sharedAudioCtx.createGain();
+
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(880, sharedAudioCtx.currentTime + delay);
+
+      gain.gain.setValueAtTime(0.4, sharedAudioCtx.currentTime + delay);
+      gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + delay + 0.25);
+
+      oscillator.connect(gain);
+      gain.connect(sharedAudioCtx.destination);
+
+      oscillator.start(sharedAudioCtx.currentTime + delay);
+      oscillator.stop(sharedAudioCtx.currentTime + delay + 0.25);
+    });
+  } catch (err) {
+    console.warn("Audio alert blocked until page interaction:", err);
   }
 }

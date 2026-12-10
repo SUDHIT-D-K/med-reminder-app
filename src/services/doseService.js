@@ -1,3 +1,5 @@
+const GRACE_MINUTES = 15; // Keeps dose "pending" for 15 mins so alarm can ring
+
 const localDateKey = (date = new Date()) => {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -18,10 +20,12 @@ export function buildTodayDoses(medications, existingDoses, now = new Date()) {
   medications.forEach((medicine) => {
     (medicine.times || []).forEach((time) => {
       const id = getDoseKey(medicine.id, today, time);
+      const [hours, minutes] = time.split(":").map(Number);
+      const scheduled = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes);
+      const missedCutoff = new Date(scheduled.getTime() + GRACE_MINUTES * 60 * 1000);
+
       if (!byKey.has(id)) {
-        const [hours, minutes] = time.split(":").map(Number);
-        const scheduled = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes);
-        const status = scheduled < now ? "missed" : "pending";
+        const status = missedCutoff < now ? "missed" : "pending";
         const dose = {
           id,
           medicationId: medicine.id,
@@ -35,9 +39,7 @@ export function buildTodayDoses(medications, existingDoses, now = new Date()) {
         changed = true;
       } else {
         const dose = byKey.get(id);
-        const [hours, minutes] = time.split(":").map(Number);
-        const scheduled = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes);
-        if (dose.status === "pending" && scheduled < now) {
+        if (dose.status === "pending" && missedCutoff < now) {
           dose.status = "missed";
           dose.actedAt = now.toISOString();
           changed = true;
